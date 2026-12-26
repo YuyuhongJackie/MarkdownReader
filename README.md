@@ -5,6 +5,16 @@
 一个轻量的 Windows Markdown 阅读器和编辑器，支持 GFM 预览、文件树、多标签、
 本地图片、内嵌浏览器和 PDF/HTML 导出。
 
+## 下载
+
+普通用户可以直接从 GitHub Releases 下载可运行版本，无需安装开发环境：
+
+- [Markdown Reader Releases](https://github.com/YuyuhongJackie/MarkdownReader/releases/latest)
+- `MarkdownReader-lite-win-x64.zip`：体积小，需要 .NET 10 Desktop Runtime
+- `MarkdownReader-self-contained-win-x64.zip`：包含 .NET 运行时，适合直接分发
+
+两个版本都需要 Microsoft Edge WebView2 Runtime。Windows 10/11 通常已经自带。
+
 ## 功能
 
 - Windows 10/11 x64，绿色便携运行
