@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/MarkdownReader.App/MarkdownReader.App.csproj" />
+    <Project Path="src/MarkdownReader.Core/MarkdownReader.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/MarkdownReader.Core.Tests/MarkdownReader.Core.Tests.csproj" />
+  </Folder>
+</Solution>

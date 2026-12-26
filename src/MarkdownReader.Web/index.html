@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN" data-color-mode="light" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Markdown Reader</title>
+  <link rel="stylesheet" href="styles/github-markdown.css">
+  <link rel="stylesheet" href="styles/github-markdown-dark.css" media="not all" id="github-dark-style">
+  <link rel="stylesheet" href="styles/highlight.css" id="highlight-light-style">
+  <link rel="stylesheet" href="styles/highlight-dark.css" media="not all" id="highlight-dark-style">
+  <link rel="stylesheet" href="styles/app.css">
+</head>
+<body>
+  <div id="app" data-mode="split">
+    <section id="editor-pane" aria-label="Markdown editor">
+      <div id="editor"></div>
+      <div id="empty-editor" class="empty-state">
+        <div class="empty-mark">MD</div>
+        <p>Open a Markdown file to begin.</p>
+      </div>
+    </section>
+
+    <div id="splitter" role="separator" aria-orientation="vertical" tabindex="0"></div>
+
+    <section id="preview-pane" aria-label="Markdown preview">
+      <div id="preview-toolbar">
+        <button id="toc-button" type="button" title="Table of contents" aria-expanded="false">
+          <span class="toc-icon"></span>
+        </button>
+      </div>
+      <aside id="toc-panel" aria-label="Table of contents">
+        <div class="toc-title">CONTENTS</div>
+        <nav id="toc-list"></nav>
+      </aside>
+      <div id="preview-scroll">
+        <article id="preview-content" class="markdown-body"></article>
+      </div>
+    </section>
+  </div>
+
+  <div id="lightbox" aria-hidden="true">
+    <button id="lightbox-close" type="button" title="Close image">×</button>
+    <img id="lightbox-image" alt="">
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

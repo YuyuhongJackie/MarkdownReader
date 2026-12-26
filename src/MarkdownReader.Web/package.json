@@ -1,0 +1,24 @@
+{
+  "name": "markdown-reader-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@codemirror/commands": "^6.10.0",
+    "@codemirror/lang-markdown": "^6.5.0",
+    "@codemirror/language-data": "^6.5.1",
+    "@codemirror/language": "^6.11.3",
+    "@codemirror/search": "^6.5.11",
+    "@codemirror/state": "^6.5.2",
+    "@codemirror/view": "^6.38.6",
+    "@lezer/highlight": "^1.2.1",
+    "codemirror": "^6.0.2",
+    "github-markdown-css": "^5.8.1",
+    "highlight.js": "^11.11.1"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}
