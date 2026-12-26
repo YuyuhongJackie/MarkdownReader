@@ -12,30 +12,11 @@
 </head>
 <body>
   <div id="app" data-mode="split">
-    <section id="editor-pane" aria-label="Markdown editor">
-      <div id="editor"></div>
-      <div id="empty-editor" class="empty-state">
-        <div class="empty-mark">MD</div>
-        <p>Open a Markdown file to begin.</p>
-      </div>
-    </section>
-
-    <div id="splitter" role="separator" aria-orientation="vertical" tabindex="0"></div>
-
-    <section id="preview-pane" aria-label="Markdown preview">
-      <div id="preview-toolbar">
-        <button id="toc-button" type="button" title="Table of contents" aria-expanded="false">
-          <span class="toc-icon"></span>
-        </button>
-      </div>
-      <aside id="toc-panel" aria-label="Table of contents">
-        <div class="toc-title">CONTENTS</div>
-        <nav id="toc-list"></nav>
-      </aside>
-      <div id="preview-scroll">
-        <article id="preview-content" class="markdown-body"></article>
-      </div>
-    </section>
+    <div id="surface-host"></div>
+    <div id="empty-state" class="empty-state">
+      <div class="empty-mark">MD</div>
+      <p>Open a Markdown file to begin.</p>
+    </div>
   </div>
 
   <div id="lightbox" aria-hidden="true">

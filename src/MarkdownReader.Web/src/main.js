@@ -8,223 +8,245 @@ import { openSearchPanel } from "@codemirror/search";
 import hljs from "highlight.js/lib/common";
 
 const app = document.getElementById("app");
-const editorHost = document.getElementById("editor");
-const preview = document.getElementById("preview-content");
-const previewScroll = document.getElementById("preview-scroll");
-const splitter = document.getElementById("splitter");
-const tocButton = document.getElementById("toc-button");
-const tocPanel = document.getElementById("toc-panel");
-const tocList = document.getElementById("toc-list");
+const surfaceHost = document.getElementById("surface-host");
 const lightbox = document.getElementById("lightbox");
 const lightboxImage = document.getElementById("lightbox-image");
 const lightboxClose = document.getElementById("lightbox-close");
 
-let currentPath = "";
-let currentOutline = [];
-let applyingHostDocument = false;
-let renderTimer = 0;
-let syncAnchors = [];
-let anchorRefreshTimer = 0;
-let selectedSourceText = "";
-let sourceHighlightTimer = 0;
-const scrollStateByPath = new Map();
-let pendingScrollRestore = null;
-let scrollRestoreGeneration = 0;
+const surfaces = new Map();
+let activeSurface = null;
+let currentMode = "split";
 
 const post = (payload) => {
   window.chrome?.webview?.postMessage(JSON.stringify(payload));
 };
 
-const editorView = new EditorView({
-  parent: editorHost,
-  state: EditorState.create({
-    doc: "",
-    extensions: [
-      basicSetup,
-      markdown({
-        base: markdownLanguage,
-        codeLanguages: languages,
-        addKeymap: true
-      }),
-      EditorView.lineWrapping,
-      EditorView.theme({
-        "&": { height: "100%" },
-        ".cm-content": { paddingBottom: "100px" }
-      }),
-      keymap.of([
-        { key: "Mod-s", run: () => { post({ type: "saveRequested" }); return true; } },
-        { key: "Mod-o", run: () => { post({ type: "openRequested" }); return true; } },
-        { key: "Mod-Shift-o", run: () => { post({ type: "openFolderRequested" }); return true; } },
-        { key: "Mod-Shift-f", run: () => { post({ type: "folderSearchRequested" }); return true; } },
-        { key: "Mod-f", run: openSearchPanel },
-        indentWithTab,
-        ...historyKeymap,
-        ...defaultKeymap
-      ]),
-      EditorView.updateListener.of((update) => {
-        if (update.docChanged && !applyingHostDocument) {
-          post({ type: "contentChanged", content: update.state.doc.toString() });
-          scheduleRenderRequest();
-        }
+function clamp(value, minimum, maximum) {
+  return Math.min(maximum, Math.max(minimum, value));
+}
 
-        if (update.selectionSet || update.docChanged) {
-          const selection = update.state.selection.main;
-          const head = selection.head;
-          const line = update.state.doc.lineAt(head);
-          selectedSourceText = selection.empty
-            ? ""
-            : update.state.sliceDoc(selection.from, selection.to);
-          scheduleSourceHighlight();
-          post({
-            type: "selectionChanged",
-            line: line.number,
-            column: head - line.from + 1,
-            selectedCharacters: selection.to - selection.from
-          });
-        }
-      })
-    ]
-  })
-});
+function createSurfaceMarkup() {
+  const wrapper = document.createElement("div");
+  wrapper.className = "document-surface";
+  wrapper.innerHTML = `
+    <section class="editor-pane" aria-label="Markdown editor">
+      <div class="editor-host"></div>
+    </section>
+    <div class="surface-splitter" role="separator" aria-orientation="vertical" tabindex="0"></div>
+    <section class="preview-pane" aria-label="Markdown preview">
+      <div class="preview-toolbar">
+        <button class="toc-button" type="button" title="Table of contents" aria-expanded="false">
+          <span class="toc-icon"></span>
+        </button>
+      </div>
+      <aside class="toc-panel" aria-label="Table of contents">
+        <div class="toc-title">CONTENTS</div>
+        <nav class="toc-list"></nav>
+      </aside>
+      <div class="preview-scroll">
+        <article class="markdown-body preview-content"></article>
+      </div>
+    </section>
+  `;
+  return wrapper;
+}
 
-function scheduleRenderRequest() {
-  window.clearTimeout(renderTimer);
-  renderTimer = window.setTimeout(() => {
+function createSurface(path, content, html, outline) {
+  const element = createSurfaceMarkup();
+  const surface = {
+    path,
+    element,
+    editorHost: element.querySelector(".editor-host"),
+    splitter: element.querySelector(".surface-splitter"),
+    previewPane: element.querySelector(".preview-pane"),
+    preview: element.querySelector(".preview-content"),
+    previewScroll: element.querySelector(".preview-scroll"),
+    tocButton: element.querySelector(".toc-button"),
+    tocPanel: element.querySelector(".toc-panel"),
+    tocList: element.querySelector(".toc-list"),
+    editorView: null,
+    editorScroller: null,
+    outline: [],
+    outlineKey: "",
+    anchors: [],
+    anchorRefreshTimer: 0,
+    renderTimer: 0,
+    selectedSourceText: "",
+    sourceHighlightTimer: 0,
+    applyingHostDocument: false,
+    html: null,
+    resizeObserver: null,
+    hasBeenActivated: false
+  };
+
+  surfaceHost.appendChild(element);
+  surface.editorView = new EditorView({
+    parent: surface.editorHost,
+    state: EditorState.create({
+      doc: content ?? "",
+      extensions: createEditorExtensions(surface)
+    })
+  });
+  surface.editorScroller = surface.editorView.scrollDOM;
+
+  attachEditorEvents(surface);
+  attachPreviewEvents(surface);
+  attachSplitterEvents(surface);
+
+  surface.resizeObserver = new ResizeObserver(() => scheduleAnchorRefresh(surface));
+  surface.resizeObserver.observe(surface.preview);
+
+  applyPreview(surface, html ?? "", false);
+  applyOutline(surface, outline ?? []);
+  return surface;
+}
+
+function createEditorExtensions(surface) {
+  return [
+    basicSetup,
+    markdown({
+      base: markdownLanguage,
+      codeLanguages: languages,
+      addKeymap: true
+    }),
+    EditorView.lineWrapping,
+    EditorView.theme({
+      "&": { height: "100%" },
+      ".cm-content": { paddingBottom: "100px" }
+    }),
+    keymap.of([
+      { key: "Mod-s", run: () => { post({ type: "saveRequested" }); return true; } },
+      { key: "Mod-o", run: () => { post({ type: "openRequested" }); return true; } },
+      { key: "Mod-Shift-o", run: () => { post({ type: "openFolderRequested" }); return true; } },
+      { key: "Mod-Shift-f", run: () => { post({ type: "folderSearchRequested" }); return true; } },
+      { key: "Mod-f", run: openSearchPanel },
+      indentWithTab,
+      ...historyKeymap,
+      ...defaultKeymap
+    ]),
+    EditorView.updateListener.of((update) => handleEditorUpdate(surface, update))
+  ];
+}
+
+function handleEditorUpdate(surface, update) {
+  if (update.docChanged && !surface.applyingHostDocument) {
+    post({ type: "contentChanged", content: update.state.doc.toString() });
+    scheduleRenderRequest(surface);
+  }
+
+  if (update.selectionSet || update.docChanged) {
+    const selection = update.state.selection.main;
+    const head = selection.head;
+    const line = update.state.doc.lineAt(head);
+    surface.selectedSourceText = selection.empty
+      ? ""
+      : update.state.sliceDoc(selection.from, selection.to);
+    scheduleSourceHighlight(surface);
+
+    if (surface === activeSurface) {
+      post({
+        type: "selectionChanged",
+        line: line.number,
+        column: head - line.from + 1,
+        selectedCharacters: selection.to - selection.from
+      });
+    }
+  }
+}
+
+function scheduleRenderRequest(surface) {
+  window.clearTimeout(surface.renderTimer);
+  surface.renderTimer = window.setTimeout(() => {
     post({
       type: "renderRequested",
-      content: editorView.state.doc.toString(),
-      path: currentPath
+      content: surface.editorView.state.doc.toString(),
+      path: surface.path
     });
   }, 140);
 }
 
-function setContent(content) {
-  applyingHostDocument = true;
-  editorView.dispatch({
+function setSurfaceContent(surface, content) {
+  const nextContent = content ?? "";
+  if (surface.editorView.state.doc.toString() === nextContent) {
+    return false;
+  }
+
+  surface.applyingHostDocument = true;
+  surface.editorView.dispatch({
     changes: {
       from: 0,
-      to: editorView.state.doc.length,
-      insert: content ?? ""
+      to: surface.editorView.state.doc.length,
+      insert: nextContent
     }
   });
-  applyingHostDocument = false;
-  updateEmptyState();
+  surface.applyingHostDocument = false;
+  return true;
 }
 
-function updateEmptyState() {
-  app.dataset.empty = (!currentPath && editorView.state.doc.length === 0).toString();
-}
-
-function readCurrentScrollState() {
-  return {
-    editorTop: editorScroller.scrollTop,
-    previewTop: previewScroll.scrollTop
-  };
-}
-
-function rememberCurrentScrollState() {
-  if (!currentPath || pendingScrollRestore) {
-    return;
-  }
-  scrollStateByPath.set(currentPath, readCurrentScrollState());
-}
-
-function cancelPendingScrollRestore() {
-  scrollRestoreGeneration++;
-  pendingScrollRestore = null;
-}
-
-function applyPendingScrollRestore(generation) {
-  if (!pendingScrollRestore || pendingScrollRestore.generation !== generation) {
+function applyPreview(surface, html, preserveScroll = true) {
+  const nextHtml = html ?? "";
+  if (preserveScroll && surface.html === nextHtml) {
     return;
   }
 
-  editorScroller.scrollTop = clamp(
-    pendingScrollRestore.editorTop,
-    0,
-    Math.max(0, editorScroller.scrollHeight - editorScroller.clientHeight)
-  );
-  previewScroll.scrollTop = clamp(
-    pendingScrollRestore.previewTop,
-    0,
-    Math.max(0, previewScroll.scrollHeight - previewScroll.clientHeight)
-  );
-}
+  const previousPreviewTop = surface.previewScroll.scrollTop;
+  surface.preview.innerHTML = nextHtml;
+  surface.html = nextHtml;
 
-function restoreScrollState(path) {
-  const state = scrollStateByPath.get(path) ?? { editorTop: 0, previewTop: 0 };
-  const generation = ++scrollRestoreGeneration;
-  pendingScrollRestore = {
-    path,
-    generation,
-    editorTop: state.editorTop,
-    previewTop: state.previewTop
-  };
-
-  requestAnimationFrame(() => {
-    editorView.requestMeasure();
-    requestAnimationFrame(() => applyPendingScrollRestore(generation));
-  });
-  window.setTimeout(() => applyPendingScrollRestore(generation), 80);
-  window.setTimeout(() => applyPendingScrollRestore(generation), 240);
-  window.setTimeout(() => {
-    applyPendingScrollRestore(generation);
-    if (pendingScrollRestore?.generation === generation) {
-      pendingScrollRestore = null;
-    }
-  }, 600);
-}
-
-function applyPreview(html, preserveScroll = true) {
-  const previousPreviewTop = previewScroll.scrollTop;
-  preview.innerHTML = html ?? "";
-
-  preview.querySelectorAll("h1, h2, h3, h4, h5, h6").forEach((heading, index) => {
+  surface.preview.querySelectorAll("h1, h2, h3, h4, h5, h6").forEach((heading, index) => {
     if (!heading.id) {
       heading.id = `heading-${index + 1}`;
     }
   });
 
-  preview.querySelectorAll("pre code").forEach((block) => {
+  surface.preview.querySelectorAll("pre code").forEach((block) => {
     try {
       hljs.highlightElement(block);
     } catch {
       // A malformed language class should not block the rest of the document.
     }
   });
+
   if (preserveScroll) {
     requestAnimationFrame(() => {
-      if (!pendingScrollRestore) {
-        previewScroll.scrollTop = previousPreviewTop;
+      if (surface === activeSurface) {
+        surface.previewScroll.scrollTop = previousPreviewTop;
       }
     });
   }
-  scheduleAnchorRefresh();
-  scheduleSourceHighlight();
+  scheduleAnchorRefresh(surface);
+  scheduleSourceHighlight(surface);
 }
 
-function applyOutline(outline) {
-  currentOutline = Array.isArray(outline) ? outline : [];
-  tocList.replaceChildren();
-  for (const item of currentOutline) {
+function applyOutline(surface, outline) {
+  const nextOutline = Array.isArray(outline) ? outline : [];
+  const nextKey = JSON.stringify(nextOutline);
+  if (surface.outlineKey === nextKey) {
+    return;
+  }
+
+  surface.outline = nextOutline;
+  surface.outlineKey = nextKey;
+  surface.tocList.replaceChildren();
+  for (const item of nextOutline) {
     const button = document.createElement("button");
     button.type = "button";
     button.dataset.level = String(item.level);
     button.textContent = item.text;
     button.title = item.text;
     button.addEventListener("click", () => {
-      const heading = document.getElementById(item.id);
+      const heading = surface.preview.querySelector(`#${CSS.escape(item.id)}`);
       heading?.scrollIntoView({ behavior: "smooth", block: "start" });
-      closeToc();
+      closeToc(surface);
     });
-    tocList.appendChild(button);
+    surface.tocList.appendChild(button);
   }
-  tocButton.style.visibility = currentOutline.length > 0 ? "visible" : "hidden";
-  scheduleAnchorRefresh();
+  surface.tocButton.style.visibility = nextOutline.length > 0 ? "visible" : "hidden";
+  scheduleAnchorRefresh(surface);
 }
 
 function normalizeSourceNeedle(source) {
-  var text = (source ?? "").trim();
+  let text = (source ?? "").trim();
   if (!text) {
     return "";
   }
@@ -243,8 +265,8 @@ function normalizeSourceNeedle(source) {
   return text.replace(/\s+/g, "");
 }
 
-function clearSourceHighlight() {
-  preview.querySelectorAll(".source-sync-highlight").forEach((element) => {
+function clearSourceHighlight(surface) {
+  surface.preview.querySelectorAll(".source-sync-highlight").forEach((element) => {
     const parent = element.parentNode;
     if (!parent) {
       return;
@@ -252,13 +274,13 @@ function clearSourceHighlight() {
     parent.replaceChild(document.createTextNode(element.textContent ?? ""), element);
     parent.normalize();
   });
-  preview.querySelectorAll(".source-sync-image-highlight").forEach((image) => {
+  surface.preview.querySelectorAll(".source-sync-image-highlight").forEach((image) => {
     image.classList.remove("source-sync-image-highlight");
   });
 }
 
-function getPreviewTextNodes() {
-  const walker = document.createTreeWalker(preview, NodeFilter.SHOW_TEXT, {
+function getPreviewTextNodes(surface) {
+  const walker = document.createTreeWalker(surface.preview, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
       const parent = node.parentElement;
       if (!parent || !node.nodeValue?.trim()) {
@@ -278,8 +300,8 @@ function getPreviewTextNodes() {
   return nodes;
 }
 
-function highlightImageByAlt(needle) {
-  const image = [...preview.querySelectorAll("img")].find(
+function highlightImageByAlt(surface, needle) {
+  const image = [...surface.preview.querySelectorAll("img")].find(
     (candidate) => candidate.alt.replace(/\s+/g, "") === needle
   );
   if (!image) {
@@ -287,12 +309,14 @@ function highlightImageByAlt(needle) {
   }
 
   image.classList.add("source-sync-image-highlight");
-  image.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  if (surface === activeSurface) {
+    image.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
   return true;
 }
 
-function highlightTextInPreview(needle) {
-  const nodes = getPreviewTextNodes();
+function highlightTextInPreview(surface, needle) {
+  const nodes = getPreviewTextNodes(surface);
   let compactText = "";
   const positions = [];
 
@@ -340,34 +364,34 @@ function highlightTextInPreview(needle) {
     firstHighlight ??= highlight;
   }
 
-  firstHighlight?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  if (surface === activeSurface) {
+    firstHighlight?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
   return firstHighlight !== null;
 }
 
-function updateSourceHighlight() {
-  clearSourceHighlight();
-  const needle = normalizeSourceNeedle(selectedSourceText);
+function updateSourceHighlight(surface) {
+  clearSourceHighlight(surface);
+  const needle = normalizeSourceNeedle(surface.selectedSourceText);
   if (!needle) {
     return;
   }
-
-  if (!highlightImageByAlt(needle)) {
-    highlightTextInPreview(needle);
+  if (!highlightImageByAlt(surface, needle)) {
+    highlightTextInPreview(surface, needle);
   }
 }
 
-function scheduleSourceHighlight() {
-  window.clearTimeout(sourceHighlightTimer);
-  if (!selectedSourceText) {
-    clearSourceHighlight();
+function scheduleSourceHighlight(surface) {
+  window.clearTimeout(surface.sourceHighlightTimer);
+  if (!surface.selectedSourceText) {
+    clearSourceHighlight(surface);
     return;
   }
 
-  sourceHighlightTimer = window.setTimeout(() => {
-    if (app.dataset.mode === "editor") {
-      return;
+  surface.sourceHighlightTimer = window.setTimeout(() => {
+    if (surface === activeSurface && currentMode !== "editor") {
+      updateSourceHighlight(surface);
     }
-    updateSourceHighlight();
   }, 90);
 }
 
@@ -383,71 +407,74 @@ function setTheme(theme) {
 }
 
 function setMode(mode) {
-  app.dataset.mode = ["editor", "split", "preview", "reading"].includes(mode) ? mode : "split";
-  if (app.dataset.mode === "editor") {
-    requestAnimationFrame(() => editorView.requestMeasure());
-  }
-  if (app.dataset.mode === "split") {
-    requestAnimationFrame(() => {
-      editorView.requestMeasure();
-      refreshSyncAnchors();
-      scheduleSourceHighlight();
-    });
-  }
-}
-
-function insertText(text) {
-  const selection = editorView.state.selection.main;
-  editorView.dispatch({
-    changes: { from: selection.from, to: selection.to, insert: text },
-    selection: { anchor: selection.from + text.length }
-  });
-  editorView.focus();
-}
-
-function scrollEditorToLine(lineNumber) {
-  cancelPendingScrollRestore();
-  const state = editorView.state;
-  const line = state.doc.line(Math.min(Math.max(1, lineNumber), state.doc.lines));
-  editorView.dispatch({
-    selection: { anchor: line.from },
-    effects: EditorView.scrollIntoView(line.from, { y: "center" })
-  });
-  editorView.focus();
-}
-
-const editorScroller = editorView.scrollDOM;
-editorScroller.addEventListener("scroll", rememberCurrentScrollState, { passive: true });
-previewScroll.addEventListener("scroll", rememberCurrentScrollState, { passive: true });
-editorScroller.addEventListener("wheel", cancelPendingScrollRestore, { passive: true });
-previewScroll.addEventListener("wheel", cancelPendingScrollRestore, { passive: true });
-editorScroller.addEventListener("pointerdown", cancelPendingScrollRestore, { passive: true });
-previewScroll.addEventListener("pointerdown", cancelPendingScrollRestore, { passive: true });
-
-function clamp(value, minimum, maximum) {
-  return Math.min(maximum, Math.max(minimum, value));
-}
-
-function scheduleAnchorRefresh() {
-  window.clearTimeout(anchorRefreshTimer);
-  anchorRefreshTimer = window.setTimeout(refreshSyncAnchors, 70);
-}
-
-function refreshSyncAnchors() {
-  if (app.dataset.mode !== "split") {
-    syncAnchors = [];
+  currentMode = ["editor", "split", "preview", "reading"].includes(mode) ? mode : "split";
+  app.dataset.mode = currentMode;
+  if (!activeSurface) {
     return;
   }
 
-  const previewBounds = previewScroll.getBoundingClientRect();
+  const surface = activeSurface;
+  requestAnimationFrame(() => {
+    surface.editorView.requestMeasure();
+    if (currentMode === "split") {
+      refreshSyncAnchors(surface);
+      scheduleSourceHighlight(surface);
+    }
+  });
+}
+
+function insertText(text) {
+  if (!activeSurface) {
+    return;
+  }
+  const surface = activeSurface;
+  const selection = surface.editorView.state.selection.main;
+  surface.editorView.dispatch({
+    changes: { from: selection.from, to: selection.to, insert: text },
+    selection: { anchor: selection.from + text.length }
+  });
+  surface.editorView.focus();
+}
+
+function scrollEditorToLine(lineNumber) {
+  if (!activeSurface) {
+    return;
+  }
+  const surface = activeSurface;
+  const state = surface.editorView.state;
+  const line = state.doc.line(clamp(lineNumber, 1, state.doc.lines));
+  surface.editorView.dispatch({
+    selection: { anchor: line.from },
+    effects: EditorView.scrollIntoView(line.from, { y: "center" })
+  });
+  surface.editorView.focus();
+}
+
+function scheduleAnchorRefresh(surface) {
+  if (!surface) {
+    return;
+  }
+  window.clearTimeout(surface.anchorRefreshTimer);
+  surface.anchorRefreshTimer = window.setTimeout(() => refreshSyncAnchors(surface), 70);
+}
+
+function refreshSyncAnchors(surface) {
+  if (!surface || surface !== activeSurface || currentMode !== "split") {
+    if (surface) {
+      surface.anchors = [];
+    }
+    return;
+  }
+
+  const previewBounds = surface.previewScroll.getBoundingClientRect();
   const anchors = [];
-  for (const item of currentOutline) {
-    const heading = document.getElementById(item.id);
+  for (const item of surface.outline) {
+    const heading = surface.preview.querySelector(`#${CSS.escape(item.id)}`);
     if (!heading) {
       continue;
     }
 
-    const previewTop = heading.getBoundingClientRect().top - previewBounds.top + previewScroll.scrollTop;
+    const previewTop = heading.getBoundingClientRect().top - previewBounds.top + surface.previewScroll.scrollTop;
     anchors.push({
       line: Math.max(1, Number(item.line) || 1),
       previewTop: Math.max(0, previewTop)
@@ -467,8 +494,8 @@ function refreshSyncAnchors() {
     unique.unshift({ line: 1, previewTop: 0 });
   }
 
-  const finalLine = Math.max(1, editorView.state.doc.lines);
-  const finalTop = Math.max(0, previewScroll.scrollHeight - previewScroll.clientHeight);
+  const finalLine = Math.max(1, surface.editorView.state.doc.lines);
+  const finalTop = Math.max(0, surface.previewScroll.scrollHeight - surface.previewScroll.clientHeight);
   const last = unique.at(-1);
   if (!last || last.line < finalLine) {
     unique.push({ line: finalLine, previewTop: finalTop });
@@ -476,7 +503,7 @@ function refreshSyncAnchors() {
     last.previewTop = finalTop;
   }
 
-  syncAnchors = unique;
+  surface.anchors = unique;
 }
 
 function interpolate(value, inputStart, inputEnd, outputStart, outputEnd) {
@@ -487,77 +514,82 @@ function interpolate(value, inputStart, inputEnd, outputStart, outputEnd) {
   return outputStart + ((outputEnd - outputStart) * progress);
 }
 
-function lineAtEditorViewport() {
-  const block = editorView.lineBlockAtHeight(editorScroller.scrollTop + 8);
-  return editorView.state.doc.lineAt(block.from).number;
+function lineAtEditorViewport(surface) {
+  const block = surface.editorView.lineBlockAtHeight(surface.editorScroller.scrollTop + 8);
+  return surface.editorView.state.doc.lineAt(block.from).number;
 }
 
-function previewOffsetForLine(lineNumber) {
-  if (syncAnchors.length < 2) {
-    const sourceMax = editorScroller.scrollHeight - editorScroller.clientHeight;
-    const targetMax = previewScroll.scrollHeight - previewScroll.clientHeight;
+function previewOffsetForLine(surface, lineNumber) {
+  if (surface.anchors.length < 2) {
+    const sourceMax = surface.editorScroller.scrollHeight - surface.editorScroller.clientHeight;
+    const targetMax = surface.previewScroll.scrollHeight - surface.previewScroll.clientHeight;
     return sourceMax > 0 && targetMax > 0
-      ? (editorScroller.scrollTop / sourceMax) * targetMax
+      ? (surface.editorScroller.scrollTop / sourceMax) * targetMax
       : 0;
   }
 
-  for (let index = 0; index < syncAnchors.length - 1; index++) {
-    const current = syncAnchors[index];
-    const next = syncAnchors[index + 1];
+  for (let index = 0; index < surface.anchors.length - 1; index++) {
+    const current = surface.anchors[index];
+    const next = surface.anchors[index + 1];
     if (lineNumber <= next.line) {
       return interpolate(lineNumber, current.line, next.line, current.previewTop, next.previewTop);
     }
   }
-
-  return syncAnchors.at(-1).previewTop;
+  return surface.anchors.at(-1).previewTop;
 }
 
-function sourceLineForPreviewOffset(previewTop) {
-  if (syncAnchors.length < 2) {
-    const sourceMax = editorScroller.scrollHeight - editorScroller.clientHeight;
-    const targetMax = previewScroll.scrollHeight - previewScroll.clientHeight;
+function sourceLineForPreviewOffset(surface, previewTop) {
+  if (surface.anchors.length < 2) {
+    const targetMax = surface.previewScroll.scrollHeight - surface.previewScroll.clientHeight;
     return targetMax > 0
-      ? 1 + ((previewTop / targetMax) * Math.max(0, editorView.state.doc.lines - 1))
+      ? 1 + ((previewTop / targetMax) * Math.max(0, surface.editorView.state.doc.lines - 1))
       : 1;
   }
 
-  for (let index = 0; index < syncAnchors.length - 1; index++) {
-    const current = syncAnchors[index];
-    const next = syncAnchors[index + 1];
+  for (let index = 0; index < surface.anchors.length - 1; index++) {
+    const current = surface.anchors[index];
+    const next = surface.anchors[index + 1];
     if (previewTop <= next.previewTop) {
       return interpolate(previewTop, current.previewTop, next.previewTop, current.line, next.line);
     }
   }
-
-  return editorView.state.doc.lines;
+  return surface.editorView.state.doc.lines;
 }
 
-function editorOffsetForLine(lineNumber) {
-  const state = editorView.state;
+function editorOffsetForLine(surface, lineNumber) {
+  const state = surface.editorView.state;
   const line = state.doc.line(clamp(Math.round(lineNumber), 1, state.doc.lines));
-  return Math.max(0, editorView.lineBlockAt(line.from).top - 8);
+  return Math.max(0, surface.editorView.lineBlockAt(line.from).top - 8);
 }
 
 function performPreviewToSourceSync() {
-  refreshSyncAnchors();
-  const lineNumber = sourceLineForPreviewOffset(previewScroll.scrollTop);
-  editorScroller.scrollTop = clamp(
-    editorOffsetForLine(lineNumber),
+  if (!activeSurface) {
+    return;
+  }
+  const surface = activeSurface;
+  refreshSyncAnchors(surface);
+  const lineNumber = sourceLineForPreviewOffset(surface, surface.previewScroll.scrollTop);
+  surface.editorScroller.scrollTop = clamp(
+    editorOffsetForLine(surface, lineNumber),
     0,
-    Math.max(0, editorScroller.scrollHeight - editorScroller.clientHeight)
+    Math.max(0, surface.editorScroller.scrollHeight - surface.editorScroller.clientHeight)
   );
 }
 
 function performSourceToPreviewSync() {
-  refreshSyncAnchors();
-  previewScroll.scrollTop = clamp(
-    previewOffsetForLine(lineAtEditorViewport()),
+  if (!activeSurface) {
+    return;
+  }
+  const surface = activeSurface;
+  refreshSyncAnchors(surface);
+  surface.previewScroll.scrollTop = clamp(
+    previewOffsetForLine(surface, lineAtEditorViewport(surface)),
     0,
-    Math.max(0, previewScroll.scrollHeight - previewScroll.clientHeight)
+    Math.max(0, surface.previewScroll.scrollHeight - surface.previewScroll.clientHeight)
   );
 }
 
-function startResize(event) {
+function startResize(surface, event) {
   if (event.button !== 0) {
     return;
   }
@@ -566,53 +598,48 @@ function startResize(event) {
   document.body.classList.add("resizing");
   const bounds = app.getBoundingClientRect();
   const onMove = (moveEvent) => {
-    const ratio = Math.min(0.76, Math.max(0.24, (moveEvent.clientX - bounds.left) / bounds.width));
+    const ratio = clamp((moveEvent.clientX - bounds.left) / bounds.width, 0.24, 0.76);
     document.documentElement.style.setProperty("--editor-width", `${Math.round(ratio * 100)}%`);
-    scheduleAnchorRefresh();
+    scheduleAnchorRefresh(surface);
   };
   const onUp = () => {
     document.body.classList.remove("resizing");
     window.removeEventListener("pointermove", onMove);
     window.removeEventListener("pointerup", onUp);
-    editorView.requestMeasure();
-    refreshSyncAnchors();
+    surface.editorView.requestMeasure();
+    refreshSyncAnchors(surface);
   };
 
   window.addEventListener("pointermove", onMove);
   window.addEventListener("pointerup", onUp);
 }
 
-splitter.addEventListener("pointerdown", startResize);
-splitter.addEventListener("keydown", (event) => {
-  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
-    return;
-  }
+function attachSplitterEvents(surface) {
+  surface.splitter.addEventListener("pointerdown", (event) => startResize(surface, event));
+  surface.splitter.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
+      return;
+    }
 
-  const current = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--editor-width")) || 50;
-  document.documentElement.style.setProperty(
-    "--editor-width",
-    `${Math.min(76, Math.max(24, current + (event.key === "ArrowLeft" ? -2 : 2)))}%`
-  );
-  event.preventDefault();
-});
-
-function openToc() {
-  tocPanel.classList.add("open");
-  tocButton.setAttribute("aria-expanded", "true");
+    const current = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--editor-width")) || 50;
+    document.documentElement.style.setProperty(
+      "--editor-width",
+      `${clamp(current + (event.key === "ArrowLeft" ? -2 : 2), 24, 76)}%`
+    );
+    scheduleAnchorRefresh(surface);
+    event.preventDefault();
+  });
 }
 
-function closeToc() {
-  tocPanel.classList.remove("open");
-  tocButton.setAttribute("aria-expanded", "false");
+function openToc(surface) {
+  surface.tocPanel.classList.add("open");
+  surface.tocButton.setAttribute("aria-expanded", "true");
 }
 
-tocButton.addEventListener("click", () => {
-  if (tocPanel.classList.contains("open")) {
-    closeToc();
-  } else {
-    openToc();
-  }
-});
+function closeToc(surface) {
+  surface.tocPanel.classList.remove("open");
+  surface.tocButton.setAttribute("aria-expanded", "false");
+}
 
 function blobToBase64(blob) {
   return new Promise((resolve, reject) => {
@@ -623,103 +650,192 @@ function blobToBase64(blob) {
   });
 }
 
-editorView.contentDOM.addEventListener("paste", async (event) => {
-  const imageItem = [...(event.clipboardData?.items ?? [])].find((item) => item.type.startsWith("image/"));
-  if (!imageItem) {
-    return;
-  }
+function attachEditorEvents(surface) {
+  const contentDOM = surface.editorView.contentDOM;
+  contentDOM.addEventListener("paste", async (event) => {
+    const imageItem = [...(event.clipboardData?.items ?? [])].find((item) => item.type.startsWith("image/"));
+    if (!imageItem) {
+      return;
+    }
+    const file = imageItem.getAsFile();
+    if (!file) {
+      return;
+    }
 
-  const file = imageItem.getAsFile();
-  if (!file) {
-    return;
-  }
-
-  event.preventDefault();
-  post({
-    type: "imagePaste",
-    base64: await blobToBase64(file),
-    name: `pasted-image-${Date.now()}.png`
-  });
-});
-
-editorView.contentDOM.addEventListener("dragover", (event) => {
-  if ([...(event.dataTransfer?.items ?? [])].some((item) => item.kind === "file")) {
     event.preventDefault();
-    event.dataTransfer.dropEffect = "copy";
-  }
-});
-
-editorView.contentDOM.addEventListener("drop", async (event) => {
-  const files = [...(event.dataTransfer?.files ?? [])].filter((file) => file.type.startsWith("image/"));
-  if (files.length === 0) {
-    return;
-  }
-
-  event.preventDefault();
-  for (const file of files) {
     post({
-      type: "imageDrop",
+      type: "imagePaste",
       base64: await blobToBase64(file),
-      name: file.name
+      name: `pasted-image-${Date.now()}.png`
     });
-  }
-});
+  });
 
-preview.addEventListener("click", (event) => {
-  const image = event.target.closest("img");
-  if (image) {
-    lightboxImage.src = image.src;
-    lightboxImage.alt = image.alt || "";
-    lightboxImage.style.transform = "scale(1)";
-    lightbox.classList.add("open");
-    lightbox.setAttribute("aria-hidden", "false");
+  contentDOM.addEventListener("dragover", (event) => {
+    if ([...(event.dataTransfer?.items ?? [])].some((item) => item.kind === "file")) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "copy";
+    }
+  });
+
+  contentDOM.addEventListener("drop", async (event) => {
+    const files = [...(event.dataTransfer?.files ?? [])].filter((file) => file.type.startsWith("image/"));
+    if (files.length === 0) {
+      return;
+    }
+
+    event.preventDefault();
+    for (const file of files) {
+      post({
+        type: "imageDrop",
+        base64: await blobToBase64(file),
+        name: file.name
+      });
+    }
+  });
+}
+
+function attachPreviewEvents(surface) {
+  surface.tocButton.addEventListener("click", () => {
+    if (surface.tocPanel.classList.contains("open")) {
+      closeToc(surface);
+    } else {
+      openToc(surface);
+    }
+  });
+
+  surface.preview.addEventListener("click", (event) => {
+    const image = event.target.closest("img");
+    if (image) {
+      lightboxImage.src = image.src;
+      lightboxImage.alt = image.alt || "";
+      lightboxImage.style.transform = "scale(1)";
+      lightbox.classList.add("open");
+      lightbox.setAttribute("aria-hidden", "false");
+      return;
+    }
+
+    const anchor = event.target.closest("a");
+    if (!anchor) {
+      return;
+    }
+    const href = anchor.getAttribute("href");
+    if (!href) {
+      return;
+    }
+    if (href.startsWith("#")) {
+      surface.preview.querySelector(`#${CSS.escape(href.slice(1))}`)?.scrollIntoView({ behavior: "smooth" });
+      return;
+    }
+
+    event.preventDefault();
+    post({ type: "openLink", url: anchor.href });
+  });
+
+  surface.preview.addEventListener("error", (event) => {
+    const image = event.target;
+    if (image instanceof HTMLImageElement) {
+      post({
+        type: "imageLoadFailed",
+        url: image.currentSrc || image.src,
+        alt: image.alt
+      });
+    }
+  }, true);
+
+  surface.preview.addEventListener("load", (event) => {
+    if (event.target instanceof HTMLImageElement) {
+      scheduleAnchorRefresh(surface);
+    }
+  }, true);
+}
+
+function activateSurface(surface, mode) {
+  if (activeSurface && activeSurface !== surface) {
+    activeSurface.element.classList.remove("active");
+    closeToc(activeSurface);
+  } else if (activeSurface === surface) {
+    setMode(mode ?? currentMode);
     return;
   }
 
-  const anchor = event.target.closest("a");
-  if (!anchor) {
+  activeSurface = surface;
+  const firstActivation = !surface.hasBeenActivated;
+  surface.hasBeenActivated = true;
+  surface.element.classList.add("active");
+  app.dataset.empty = "false";
+  setMode(mode ?? "split");
+  requestAnimationFrame(() => {
+    if (firstActivation) {
+      surface.editorScroller.scrollTop = 0;
+      surface.previewScroll.scrollTop = 0;
+    }
+    surface.editorView.requestMeasure();
+    if (firstActivation) {
+      requestAnimationFrame(() => {
+        surface.editorScroller.scrollTop = 0;
+        surface.previewScroll.scrollTop = 0;
+      });
+    }
+    if (surface === activeSurface) {
+      refreshSyncAnchors(surface);
+      scheduleSourceHighlight(surface);
+    }
+  });
+}
+
+function loadDocument(message) {
+  const path = message.path ?? "";
+  let surface = surfaces.get(path);
+  if (!surface) {
+    surface = createSurface(
+      path,
+      message.content ?? "",
+      message.html ?? "",
+      message.outline ?? []
+    );
+    surfaces.set(path, surface);
+  } else {
+    setSurfaceContent(surface, message.content ?? "");
+    applyPreview(surface, message.html ?? "", true);
+    applyOutline(surface, message.outline ?? []);
+  }
+  activateSurface(surface, message.mode ?? "split");
+}
+
+function destroySurface(surface) {
+  window.clearTimeout(surface.renderTimer);
+  window.clearTimeout(surface.anchorRefreshTimer);
+  window.clearTimeout(surface.sourceHighlightTimer);
+  surface.resizeObserver?.disconnect();
+  surface.editorView.destroy();
+  surface.element.remove();
+  surfaces.delete(surface.path);
+}
+
+function closeDocument(path) {
+  const surface = surfaces.get(path);
+  if (!surface) {
     return;
   }
-
-  const href = anchor.getAttribute("href");
-  if (!href) {
-    return;
+  if (surface === activeSurface) {
+    activeSurface = null;
+    app.dataset.empty = "true";
   }
+  destroySurface(surface);
+}
 
-  if (href.startsWith("#")) {
-    document.getElementById(href.slice(1))?.scrollIntoView({ behavior: "smooth" });
-    return;
+function clearAllSurfaces() {
+  for (const surface of [...surfaces.values()]) {
+    destroySurface(surface);
   }
-
-  event.preventDefault();
-  post({ type: "openLink", url: anchor.href });
-});
-
-preview.addEventListener("error", (event) => {
-  const image = event.target;
-  if (image instanceof HTMLImageElement) {
-    post({
-      type: "imageLoadFailed",
-      url: image.currentSrc || image.src,
-      alt: image.alt
-    });
-  }
-}, true);
-
-preview.addEventListener("load", (event) => {
-  if (event.target instanceof HTMLImageElement) {
-    scheduleAnchorRefresh();
-  }
-}, true);
-
-const previewResizeObserver = new ResizeObserver(scheduleAnchorRefresh);
-previewResizeObserver.observe(preview);
-window.addEventListener("resize", scheduleAnchorRefresh);
+  activeSurface = null;
+  app.dataset.empty = "true";
+}
 
 let imageScale = 1;
 lightbox.addEventListener("wheel", (event) => {
   event.preventDefault();
-  imageScale = Math.min(6, Math.max(0.25, imageScale * (event.deltaY < 0 ? 1.12 : 0.89)));
+  imageScale = clamp(imageScale * (event.deltaY < 0 ? 1.12 : 0.89), 0.25, 6);
   lightboxImage.style.transform = `scale(${imageScale})`;
 }, { passive: false });
 
@@ -740,9 +856,13 @@ lightbox.addEventListener("click", (event) => {
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     closeLightbox();
-    closeToc();
+    if (activeSurface) {
+      closeToc(activeSurface);
+    }
   }
 });
+
+window.addEventListener("resize", () => scheduleAnchorRefresh(activeSurface));
 
 window.chrome?.webview?.addEventListener("message", (event) => {
   let message;
@@ -754,28 +874,25 @@ window.chrome?.webview?.addEventListener("message", (event) => {
 
   switch (message.type) {
     case "loadDocument":
-      rememberCurrentScrollState();
-      cancelPendingScrollRestore();
-      currentPath = message.path ?? "";
-      setContent(message.content ?? "");
-      applyPreview(message.html ?? "", false);
-      applyOutline(message.outline ?? []);
-      setMode(message.mode ?? "split");
-      updateEmptyState();
-      restoreScrollState(currentPath);
+      loadDocument(message);
       break;
     case "clearDocument":
-      rememberCurrentScrollState();
-      cancelPendingScrollRestore();
-      currentPath = "";
-      setContent("");
-      applyPreview("", false);
-      applyOutline([]);
-      updateEmptyState();
+      clearAllSurfaces();
+      break;
+    case "closeDocument":
+      closeDocument(message.path ?? "");
       break;
     case "setPreview":
-      applyPreview(message.html ?? "");
-      applyOutline(message.outline ?? []);
+      if (message.path) {
+        const surface = surfaces.get(message.path);
+        if (surface) {
+          applyPreview(surface, message.html ?? "", true);
+          applyOutline(surface, message.outline ?? []);
+        }
+      } else if (activeSurface) {
+        applyPreview(activeSurface, message.html ?? "", true);
+        applyOutline(activeSurface, message.outline ?? []);
+      }
       break;
     case "setTheme":
       setTheme(message.theme);
@@ -798,14 +915,16 @@ window.chrome?.webview?.addEventListener("message", (event) => {
       scrollEditorToLine(message.line ?? 1);
       break;
     case "focusEditor":
-      editorView.focus();
+      activeSurface?.editorView.focus();
       break;
     case "openSearch":
-      openSearchPanel(editorView);
+      if (activeSurface) {
+        openSearchPanel(activeSurface.editorView);
+      }
       break;
   }
 });
 
 setTheme("light");
-updateEmptyState();
+app.dataset.empty = "true";
 post({ type: "ready" });

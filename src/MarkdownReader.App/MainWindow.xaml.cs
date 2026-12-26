@@ -307,6 +307,7 @@ public partial class MainWindow : Window
             SendToDocument(new
             {
                 type = "setPreview",
+                path = tab.Path,
                 html = MarkdownRenderer.PreparePreviewHtml(rendered.Html, DocumentsHost),
                 outline = rendered.Outline
             });
@@ -620,6 +621,7 @@ public partial class MainWindow : Window
             AddRecentFile(path);
             if (!string.Equals(path, tab.Path, StringComparison.OrdinalIgnoreCase))
             {
+                var previousPath = tab.Path;
                 var replacement = new DocumentTab
                 {
                     Path = Path.GetFullPath(path),
@@ -633,6 +635,7 @@ public partial class MainWindow : Window
                 var index = Documents.IndexOf(tab);
                 Documents[index] = replacement;
                 SelectDocument(replacement);
+                SendToDocument(new { type = "closeDocument", path = previousPath });
             }
 
             UpdateStatus();
@@ -1222,9 +1225,11 @@ public partial class MainWindow : Window
         }
 
         var index = Documents.IndexOf(tab);
+        var closingPath = tab.Path;
         Documents.Remove(tab);
         if (Documents.Count > 0)
         {
+            SendToDocument(new { type = "closeDocument", path = closingPath });
             DocumentTabs.SelectedIndex = Math.Min(index, Documents.Count - 1);
         }
         else
