@@ -284,7 +284,7 @@
 
             <Grid Grid.Column="2" Background="{DynamicResource PanelBrush}">
                 <Grid.RowDefinitions>
-                    <RowDefinition Height="36"/>
+                    <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
 
@@ -299,12 +299,17 @@
                         </Grid.ColumnDefinitions>
                         <ListBox x:Name="DocumentTabs"
                                  Grid.Column="0"
+                                 MinHeight="36"
                                  ItemsSource="{Binding Documents}"
                                  SelectionChanged="DocumentTabs_SelectionChanged"
                                  Background="Transparent"
                                  BorderThickness="0"
                                  ScrollViewer.HorizontalScrollBarVisibility="Auto"
                                  ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                                 ScrollViewer.CanContentScroll="False"
+                                 ScrollViewer.IsDeferredScrollingEnabled="False"
+                                 ScrollViewer.PanningMode="HorizontalOnly"
+                                 PreviewMouseWheel="DocumentTabs_PreviewMouseWheel"
                                  ItemContainerStyle="{StaticResource DocumentTabItem}">
                             <ListBox.ItemsPanel>
                                 <ItemsPanelTemplate>

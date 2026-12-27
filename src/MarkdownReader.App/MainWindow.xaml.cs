@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Win32;
@@ -44,6 +45,10 @@ public partial class MainWindow : Window
     private bool _updatingTabs;
     private bool _updatingExplorerToggle;
     private bool _updatingBrowserToggle;
+    private DispatcherTimer? _tabScrollTimer;
+    private double _tabScrollStart;
+    private double _tabScrollTarget;
+    private DateTime _tabScrollStartedAt;
     private string _themeSetting = "System";
     private string _viewMode = "split";
     private double _documentZoom = 1.0;
@@ -577,6 +582,7 @@ public partial class MainWindow : Window
         _updatingTabs = false;
         _selectedTab = tab;
         _ = ActivateDocumentAsync(tab);
+        Dispatcher.BeginInvoke(RevealSelectedTab, DispatcherPriority.Loaded);
     }
 
     private async Task<bool> SaveSelectedDocumentAsync(bool saveAs = false)
@@ -1316,6 +1322,97 @@ public partial class MainWindow : Window
         }
 
         _ = ActivateDocumentAsync(tab);
+        Dispatcher.BeginInvoke(RevealSelectedTab, DispatcherPriority.Loaded);
+    }
+
+    private void RevealSelectedTab()
+    {
+        if (DocumentTabs.SelectedItem is null
+            || FindVisualChild<ScrollViewer>(DocumentTabs) is not { } scroller
+            || scroller.ScrollableWidth <= 0
+            || DocumentTabs.ItemContainerGenerator.ContainerFromItem(DocumentTabs.SelectedItem) is not ListBoxItem item)
+        {
+            return;
+        }
+
+        var origin = item.TranslatePoint(new Point(0, 0), scroller);
+        var target = scroller.HorizontalOffset;
+        if (origin.X < 0)
+        {
+            target += origin.X - 8;
+        }
+        else if (origin.X + item.ActualWidth > scroller.ViewportWidth)
+        {
+            target += origin.X + item.ActualWidth - scroller.ViewportWidth + 8;
+        }
+
+        target = Math.Clamp(target, 0, scroller.ScrollableWidth);
+        if (Math.Abs(target - scroller.HorizontalOffset) > 0.5)
+        {
+            StartTabScroll(scroller, target);
+        }
+    }
+
+    private void DocumentTabs_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        var scroller = FindVisualChild<ScrollViewer>(DocumentTabs);
+        if (scroller is null || scroller.ScrollableWidth <= 0)
+        {
+            return;
+        }
+
+        var target = Math.Clamp(
+            scroller.HorizontalOffset - (Math.Sign(e.Delta) * 96),
+            0,
+            scroller.ScrollableWidth);
+        StartTabScroll(scroller, target);
+        e.Handled = true;
+    }
+
+    private void StartTabScroll(ScrollViewer scroller, double target)
+    {
+        _tabScrollTimer?.Stop();
+        _tabScrollStart = scroller.HorizontalOffset;
+        _tabScrollTarget = target;
+        _tabScrollStartedAt = DateTime.UtcNow;
+        var timer = new DispatcherTimer(DispatcherPriority.Render)
+        {
+            Interval = TimeSpan.FromMilliseconds(15)
+        };
+        _tabScrollTimer = timer;
+        timer.Tick += (_, _) =>
+        {
+            var elapsed = (DateTime.UtcNow - _tabScrollStartedAt).TotalMilliseconds;
+            var progress = Math.Clamp(elapsed / 160.0, 0, 1);
+            var eased = 1 - Math.Pow(1 - progress, 3);
+            scroller.ScrollToHorizontalOffset(
+                _tabScrollStart + ((_tabScrollTarget - _tabScrollStart) * eased));
+            if (progress >= 1)
+            {
+                timer.Stop();
+            }
+        };
+        timer.Start();
+    }
+
+    private static T? FindVisualChild<T>(DependencyObject parent)
+        where T : DependencyObject
+    {
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(parent); index++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, index);
+            if (child is T result)
+            {
+                return result;
+            }
+
+            if (FindVisualChild<T>(child) is { } nested)
+            {
+                return nested;
+            }
+        }
+
+        return null;
     }
 
     private async void FileTree_PreviewMouseDoubleClick(object sender, MouseButtonEventArgs e)
